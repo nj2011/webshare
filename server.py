@@ -18,26 +18,23 @@ API = "https://proxy.webshare.io"
 LOGIN_URL = f"{DASHBOARD}/login"
 LOGIN_API = f"{API}/api/v2/login/"
 PROFILE_API = f"{API}/api/v2/profile/"
-WS_UA = os.environ.get("WS_UA", "WebshareDashboard/3148323491")
+WS_UA = "WebshareDashboard/3148323491"
 
-DEBUG = os.environ.get("WS_DEBUG", "0") == "1"
-LOG_LEVEL = logging.DEBUG if DEBUG else logging.INFO
-SLOW_MO = int(os.environ.get("WS_SLOW_MO", "0"))
-NAV_TIMEOUT = int(os.environ.get("WS_NAV_TIMEOUT", "45000"))
-POST_BOOT_WAIT = int(os.environ.get("WS_BOOT_WAIT_MS", "2500"))
-POST_CLICK_WAIT = int(os.environ.get("WS_CLICK_WAIT_MS", "500"))
-HEADLESS = os.environ.get("WS_HEADLESS", "1") == "1"
+SLOW_MO = 0
+NAV_TIMEOUT = 45000
+POST_BOOT_WAIT = 2500
+POST_CLICK_WAIT = 500
+HEADLESS = True
 
 logging.basicConfig(
     stream=sys.stdout,
-    level=LOG_LEVEL,
+    level=logging.DEBUG,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     datefmt="%Y-%m-%dT%H:%M:%S",
 )
+logging.getLogger("playwright").setLevel(logging.DEBUG)
+logging.getLogger("asyncio").setLevel(logging.INFO)
 log = logging.getLogger("ws.login")
-if DEBUG:
-    logging.getLogger("playwright").setLevel(logging.DEBUG)
-    logging.getLogger("asyncio").setLevel(logging.INFO)
 
 _login_lock = asyncio.Lock()
 
@@ -79,17 +76,16 @@ async def request_logger(request: Request, call_next):
     request.state.rid = rid
     t0 = time.monotonic()
     log.info("req.start rid=%s %s %s", rid, request.method, request.url.path)
-    if DEBUG:
-        hdrs = {k: v for k, v in request.headers.items()}
-        for secret_key in ("authorization", "x-service-secret", "cookie"):
-            if secret_key in hdrs:
-                hdrs[secret_key] = _mask(hdrs[secret_key], 6)
-        log.debug("req.headers rid=%s %s", rid, json.dumps(hdrs))
+    hdrs = {k: v for k, v in request.headers.items()}
+    for secret_key in ("authorization", "x-service-secret", "cookie"):
+        if secret_key in hdrs:
+            hdrs[secret_key] = _mask(hdrs[secret_key], 6)
+    log.debug("req.headers rid=%s %s", rid, json.dumps(hdrs))
     try:
         resp = await call_next(request)
     except Exception as e:
         log.error("req.exception rid=%s %s: %s", rid, type(e).__name__, e)
-        log.debug("req.traceback rid=%s\n%s", rid, traceback.format_exc())
+        log.error("req.traceback rid=%s\n%s", rid, traceback.format_exc())
         raise
     dt = (time.monotonic() - t0) * 1000
     log.info("req.end rid=%s status=%s dur_ms=%.1f", rid, resp.status_code, dt)
@@ -119,12 +115,12 @@ def _verify_token(token: str) -> Optional[dict]:
         )
         dt = (time.monotonic() - t0) * 1000
         log.info("verify.resp status=%s dur_ms=%.1f", r.status_code, dt)
-        if DEBUG:
-            log.debug("verify.body %.800s", r.text)
+        log.debug("verify.body %.800s", r.text)
         if r.status_code == 200:
             return r.json()
     except requests.RequestException as e:
         log.error("verify.error %s: %s", type(e).__name__, e)
+        log.error("verify.traceback\n%s", traceback.format_exc())
     return None
 
 
@@ -196,7 +192,7 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
                         token_holder["login_body"] = body
                 asyncio.create_task(_capture())
 
-            if DEBUG and "/api/v2/" in resp.url:
+            if "/api/v2/" in resp.url:
                 log.debug("page.api rid=%s %s %s", rid, resp.status, resp.url)
 
         page.on("response", _on_response)
@@ -294,6 +290,7 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
                 html = await page.content()
             except Exception as he:
                 log.error("content.error rid=%s %s", rid, he)
+            log.error("page.html_head rid=%s %.2000s", rid, html)
             raise HTTPException(
                 status_code=504,
                 detail={
@@ -306,7 +303,7 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
                     "failed_requests": failed_requests,
                     "login_responses": login_responses,
                     "screenshot_b64": _b64_png(shot),
-                    "html_head": html[:2000] if DEBUG else "",
+                    "html_head": html[:2000],
                 },
             )
         except Exception as e:
