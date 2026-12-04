@@ -8,11 +8,10 @@ ENV PYTHONUNBUFFERED=1 \
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-
-# Real Chrome (for-testing build) alongside bundled Chromium.
-# channel="chrome" in Playwright looks for this.
 RUN playwright install chrome
+RUN python -m camoufox fetch
 
 COPY server.py .
+COPY proxies.txt .
 
 CMD ["sh", "-c", "uvicorn server:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]
