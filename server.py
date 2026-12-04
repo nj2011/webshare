@@ -22,7 +22,7 @@ WS_UA = "WebshareDashboard/3148323491"
 
 SLOW_MO = 0
 NAV_TIMEOUT = 45000
-POST_BOOT_WAIT = 3000
+POST_BOOT_WAIT = 6000
 POST_CLICK_WAIT = 800
 HEADLESS = True
 
@@ -72,48 +72,12 @@ def _b64_png(data: bytes) -> str:
 
 STEALTH_JS = """
 Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-Object.defineProperty(navigator, 'plugins', {
-    get: () => [1, 2, 3, 4, 5],
-});
-Object.defineProperty(navigator, 'languages', {
-    get: () => ['en-US', 'en'],
-});
 const origUA = navigator.userAgent;
 if (origUA.includes('HeadlessChrome')) {
     Object.defineProperty(navigator, 'userAgent', {
         get: () => origUA.replace('HeadlessChrome', 'Chrome'),
     });
 }
-if (navigator.userAgentData) {
-    Object.defineProperty(navigator.userAgentData, 'brands', {
-        get: () => [
-            { brand: 'Chromium', version: '158' },
-            { brand: 'Google Chrome', version: '158' },
-            { brand: 'Not.A/Brand', version: '24' },
-        ],
-    });
-    Object.defineProperty(navigator.userAgentData, 'mobile', {
-        get: () => true,
-    });
-    Object.defineProperty(navigator.userAgentData, 'platform', {
-        get: () => 'Android',
-    });
-}
-if (navigator.permissions) {
-    const origQuery = navigator.permissions.query.bind(navigator.permissions);
-    navigator.permissions.query = (params) => {
-        if (params.name === 'notifications') {
-            return Promise.resolve({ state: 'denied' });
-        }
-        return origQuery(params);
-    };
-}
-const getParameter = WebGLRenderingContext.prototype.getParameter;
-WebGLRenderingContext.prototype.getParameter = function(p) {
-    if (p === 37445) return 'Google Inc. (Qualcomm)';
-    if (p === 37446) return 'ANGLE (Qualcomm, Adreno (TM) 640, OpenGL ES 3.2)';
-    return getParameter.call(this, p);
-};
 """
 
 
@@ -183,6 +147,7 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(
+            channel="chrome",
             headless=HEADLESS,
             slow_mo=SLOW_MO,
             args=[
@@ -191,11 +156,13 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
                 "--disable-dev-shm-usage",
                 "--disable-blink-features=AutomationControlled",
                 "--no-default-browser-check",
-                "--disable-features=IsolateOrigins,site-per-process",
-                "--disable-web-security",
+                "--headless=new",
             ],
         )
-        log.info("browser.launch.ok rid=%s dur_ms=%.1f", rid, (time.monotonic() - t_browser) * 1000)
+        log.info(
+            "browser.launch.ok rid=%s dur_ms=%.1f version=%s",
+            rid, (time.monotonic() - t_browser) * 1000, browser.version,
+        )
 
         ctx = await browser.new_context(
             viewport={"width": 412, "height": 915},
@@ -204,11 +171,6 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
                 "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"
             ),
-            extra_http_headers={
-                "sec-ch-ua": '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
-                "sec-ch-ua-mobile": "?1",
-                "sec-ch-ua-platform": '"Android"',
-            },
         )
         await ctx.add_init_script(STEALTH_JS)
         page = await ctx.new_page()
@@ -225,7 +187,10 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
 
         def _on_request_failed(req):
             url = req.url
-            if any(x in url for x in ("google-analytics", "analytics.google", "intercom", "googletagmanager", "doubleclick", "facebook", "hotjar")):
+            if any(x in url for x in (
+                "google-analytics", "analytics.google", "intercom",
+                "googletagmanager", "doubleclick", "facebook", "hotjar",
+            )):
                 return
             entry = f"{req.method} {url} :: {req.failure}"
             failed_requests.append(entry)
@@ -253,7 +218,18 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
             if "/api/v2/" in resp.url and resp.url != LOGIN_API:
                 log.debug("page.api rid=%s %s %s", rid, resp.status, resp.url)
 
+            if "recaptcha" in resp.url.lower():
+                log.info("page.recaptcha rid=%s %s %s", rid, resp.status, resp.url[:200])
+
         page.on("response", _on_response)
+
+        log.info("page.warmup rid=%s", rid)
+        try:
+            await page.goto("https://www.google.com/", wait_until="domcontentloaded", timeout=15000)
+            await page.wait_for_timeout(2000)
+            log.info("page.warmup.ok rid=%s", rid)
+        except PWTimeout:
+            log.warning("page.warmup.timeout rid=%s continuing", rid)
 
         try:
             log.info("page.goto rid=%s url=%s timeout=%s", rid, LOGIN_URL, NAV_TIMEOUT)
@@ -304,9 +280,9 @@ async def _browser_login(email: str, password: str, rid: str) -> str:
 
             log.info("form.fill rid=%s email=%s", rid, _mask_email(email))
             await page.fill('input[name="email"]', email)
-            await page.wait_for_timeout(200)
+            await page.wait_for_timeout(300)
             await page.fill('input[name="password"]', password)
-            await page.wait_for_timeout(200)
+            await page.wait_for_timeout(300)
 
             log.info("form.submit rid=%s", rid)
             t_submit = time.monotonic()
